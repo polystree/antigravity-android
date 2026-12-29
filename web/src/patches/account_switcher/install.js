@@ -83,25 +83,6 @@ if (!global.__agAccountSwitcher) {
     }
   }
 
-  async function callCoreAuthLogout(authService) {
-    if (authService && authService._lsClient && typeof authService._lsClient.authLogout === 'function') {
-      await authService._lsClient.authLogout({});
-      return;
-    }
-    var endpoints = global.__AG_ENDPOINTS__ || {};
-    var base = endpoints.core || endpoints.core_http || '';
-    var csrf = global.__AG_CSRF__ || '';
-    var headers = { 'Content-Type': 'application/json' };
-    if (csrf) {
-      headers['x-codeium-csrf-token'] = csrf;
-    }
-    await fetch(base + '/exa.language_server_pb.LanguageServerService/AuthLogout', {
-      method: 'POST',
-      headers: headers,
-      body: '{}'
-    });
-  }
-
   function formatSubtitle(acc) {
     var parts = [];
     if (acc.name && acc.email) {
@@ -117,10 +98,6 @@ if (!global.__agAccountSwitcher) {
       parts.push(acc.authMethod === 'enterprise' ? 'Enterprise' : 'Google Account');
     }
     return parts.join(' \u00b7 ');
-  }
-
-  function sleep(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
   function SavedAccountsComponent(props) {
@@ -240,14 +217,11 @@ if (!global.__agAccountSwitcher) {
           ? JSON.stringify(buildProfilePayload(userStatus, authState.context))
           : '{}';
 
-        // 1. Evict core in-memory auth & CodeAssist caches without flashing signedOut UI.
-        if (authState && authState.state !== 'signedOut') {
-          try {
-            await callCoreAuthLogout(authService);
-          } catch (ignored) {}
-        }
-
-        // 2. Atomically write target account's token payload to jetski-standalone-oauth-token.
+        // Never call AuthLogout({}) when switching accounts: on core 2.43.1+
+        // AuthLogout clears/invalidates the active token session before the
+        // vault can snapshot outgoing credentials, forcing a manual re-login.
+        // Instead, snapshot outgoing credentials and atomically swap the target
+        // token file on disk, then cleanly restart only the local core process.
         var res = JSON.parse(callNative('activateSavedAccount', acc.id, outgoingJson) || '{}');
         if (!res || !res.ok) {
           setErrorMsg((res && res.error) ? res.error : 'Failed to switch account.');
@@ -256,55 +230,14 @@ if (!global.__agAccountSwitcher) {
         }
 
         lastSyncedSignature = '';
-
-        // 3. Hydrate and validate the newly activated token in language_server + Redux store.
-        if (authService && typeof authService.checkCurrentAuthStatus === 'function') {
-          await authService.checkCurrentAuthStatus();
-        }
-        if (typeof refreshUserStatus === 'function') {
-          await refreshUserStatus();
-        }
-
-        // 4. Verify target account actually took effect; retry once or cleanly restart core if needed.
-        var targetEmail = (acc.email || '').trim().toLowerCase();
-        var currentState = typeof getStoreState === 'function' ? getStoreState() : null;
-        var activeEmail = (currentState && currentState.userStatus && currentState.userStatus.email)
-          ? String(currentState.userStatus.email).trim().toLowerCase()
-          : '';
-
-        if (targetEmail && activeEmail !== targetEmail) {
-          await sleep(250);
-          if (authService && typeof authService.checkCurrentAuthStatus === 'function') {
-            await authService.checkCurrentAuthStatus();
-          }
-          if (typeof refreshUserStatus === 'function') {
-            await refreshUserStatus();
-          }
-          currentState = typeof getStoreState === 'function' ? getStoreState() : null;
-          activeEmail = (currentState && currentState.userStatus && currentState.userStatus.email)
-            ? String(currentState.userStatus.email).trim().toLowerCase()
-            : '';
-        }
-
-        var nextAuth = authService && authService._authState;
-        if (nextAuth && (nextAuth.state === 'loginError' || nextAuth.state === 'signedOut')) {
-          var errText = (nextAuth.context && (nextAuth.context.errorMessage || nextAuth.context.ineligibleMessage)) || '';
-          setErrorMsg(errText || ('Saved session for ' + (acc.email || 'this account') + ' expired. Sign in again to refresh it.'));
-        } else if (targetEmail && activeEmail && activeEmail !== targetEmail) {
-          callNative('restartCoreForAccountSwitch');
-          return;
-        }
-
-        if (currentState && currentState.userStatus && currentState.userStatus.email) {
-          syncProfile(currentState.userStatus, nextAuth && nextAuth.context, true);
-        }
-        reloadList();
+        callNative('restartCoreForAccountSwitch');
+        return;
       } catch (e) {
         setErrorMsg((e && e.message) ? e.message : 'Unable to switch account.');
       } finally {
         setBusy('');
       }
-    }, [busy, isRemoteControl, authService, authState, userStatus, refreshUserStatus, getStoreState, reloadList]);
+    }, [busy, isRemoteControl, authState, userStatus, reloadList]);
 
     var headerRight = E.createElement(BI, {
       variant: 'primary',

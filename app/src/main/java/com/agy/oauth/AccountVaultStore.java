@@ -277,6 +277,7 @@ public final class AccountVaultStore {
             if (matchIdx < 0) {
                 accounts.put(entry);
             }
+            deduplicateAccountsLocked(accounts);
             writeVaultLocked(context, vault);
         } catch (Exception e) {
             Log.w(TAG, "syncCurrentAccountLocked failed: " + e.getMessage());
@@ -418,7 +419,11 @@ public final class AccountVaultStore {
                 String raw = IoUtil.readAll(in, "UTF-8");
                 if (!raw.trim().isEmpty()) {
                     JSONObject parsed = new JSONObject(raw);
-                    if (parsed.optJSONArray("accounts") != null) {
+                    JSONArray accts = parsed.optJSONArray("accounts");
+                    if (accts != null) {
+                        if (deduplicateAccountsLocked(accts)) {
+                            writeSecureText(file, parsed.toString(2) + "\n");
+                        }
                         return parsed;
                     }
                 }
@@ -446,6 +451,91 @@ public final class AccountVaultStore {
         } catch (Exception e) {
             Log.w(TAG, "failed writing account vault: " + e.getMessage());
         }
+    }
+
+    /** Collapses duplicate vault entries sharing the same id, refresh token, or email+method. */
+    private static boolean deduplicateAccountsLocked(JSONArray accounts) {
+        if (accounts == null || accounts.length() <= 1) {
+            return false;
+        }
+        List<JSONObject> kept = new ArrayList<>();
+        boolean changed = false;
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject cur = accounts.optJSONObject(i);
+            if (cur == null) {
+                changed = true;
+                continue;
+            }
+            String curId = cur.optString("id", "");
+            String curRefresh = extractRefreshToken(cur.optJSONObject("tokenPayload"));
+            String curEmail = cur.optString("email", "").trim().toLowerCase(Locale.US);
+            String curMethod = cur.optString("authMethod", "consumer").trim();
+            String curProject = cur.optString("projectId", "").trim();
+
+            int dupIdx = -1;
+            for (int j = 0; j < kept.size(); j++) {
+                JSONObject ex = kept.get(j);
+                String exId = ex.optString("id", "");
+                String exRefresh = extractRefreshToken(ex.optJSONObject("tokenPayload"));
+                String exEmail = ex.optString("email", "").trim().toLowerCase(Locale.US);
+                String exMethod = ex.optString("authMethod", "consumer").trim();
+                String exProject = ex.optString("projectId", "").trim();
+                if ((!curId.isEmpty() && curId.equals(exId))
+                        || (!curRefresh.isEmpty() && curRefresh.equals(exRefresh))
+                        || (!curEmail.isEmpty() && curEmail.equals(exEmail)
+                            && curMethod.equals(exMethod)
+                            && (curProject.isEmpty() || exProject.isEmpty() || curProject.equals(exProject)))) {
+                    dupIdx = j;
+                    break;
+                }
+            }
+            if (dupIdx < 0) {
+                kept.add(cur);
+            } else {
+                changed = true;
+                JSONObject ex = kept.get(dupIdx);
+                boolean curUnified = cur.optJSONObject("tokenPayload") != null
+                        && cur.optJSONObject("tokenPayload").optBoolean("unified", false);
+                boolean exUnified = ex.optJSONObject("tokenPayload") != null
+                        && ex.optJSONObject("tokenPayload").optBoolean("unified", false);
+                boolean takeCur = (curUnified && !exUnified)
+                        || (curUnified == exUnified && cur.optLong("lastUsedAt", 0L) >= ex.optLong("lastUsedAt", 0L));
+                JSONObject winner = takeCur ? cur : ex;
+                JSONObject loser = takeCur ? ex : cur;
+                try {
+                    if (winner.optString("name", "").isEmpty() && !loser.optString("name", "").isEmpty()) {
+                        winner.put("name", loser.optString("name", ""));
+                    }
+                    if (winner.optString("avatarUrl", "").isEmpty() && !loser.optString("avatarUrl", "").isEmpty()) {
+                        winner.put("avatarUrl", loser.optString("avatarUrl", ""));
+                    }
+                    if (winner.optString("tier", "").isEmpty() && !loser.optString("tier", "").isEmpty()) {
+                        winner.put("tier", loser.optString("tier", ""));
+                    }
+                    if (winner.optString("projectId", "").isEmpty() && !loser.optString("projectId", "").isEmpty()) {
+                        winner.put("projectId", loser.optString("projectId", ""));
+                    }
+                    long minAdded = Math.min(
+                            winner.optLong("addedAt", Long.MAX_VALUE),
+                            loser.optLong("addedAt", Long.MAX_VALUE));
+                    if (minAdded > 0L && minAdded < Long.MAX_VALUE) {
+                        winner.put("addedAt", minAdded);
+                    }
+                    winner.put("lastUsedAt", Math.max(winner.optLong("lastUsedAt", 0L), loser.optLong("lastUsedAt", 0L)));
+                } catch (Exception ignored) {
+                }
+                kept.set(dupIdx, winner);
+            }
+        }
+        if (changed) {
+            while (accounts.length() > 0) {
+                accounts.remove(accounts.length() - 1);
+            }
+            for (JSONObject item : kept) {
+                accounts.put(item);
+            }
+        }
+        return changed;
     }
 
     private static boolean writeSecureText(File target, String content) {

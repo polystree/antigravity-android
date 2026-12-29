@@ -174,6 +174,10 @@ def patch_main(file_path):
     if changed_ac:
         modified = True
 
+    content, changed_ft = inject_fasttools_run_batch_renderer(content)
+    if changed_ft:
+        modified = True
+
     if modified:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -1395,6 +1399,63 @@ def patch_admin_controls_recovery(content):
         print("[web-patch] Patched AdminControlsContext retry & network-online recovery")
         return content[:win_start] + win + content[win_end:], True
     return content, False
+
+
+def inject_fasttools_run_batch_renderer(content):
+    """Render fasttools run_batch MCP steps with native collapsible command dropdowns."""
+    if "__agFasttoolsRender" in content:
+        print("[web-patch] fasttools run_batch renderer already present in main.js")
+        return content, False
+
+    anchor = content.find("mcpTool:{isRendered:")
+    if anchor == -1:
+        print("[web-patch] warning: mcpTool renderer anchor not found", file=sys.stderr)
+        return content, False
+
+    win_end = min(len(content), anchor + 4500)
+    win = content[anchor:win_end]
+
+    hdr_m = re.search(
+        r'renderer:\(\{step:([A-Za-z0-9_$]+),status:([A-Za-z0-9_$]+),error:([A-Za-z0-9_$]+),metadata:([A-Za-z0-9_$]+)',
+        win,
+    )
+    if not hdr_m:
+        print("[web-patch] warning: mcpTool renderer signature not matched", file=sys.stderr)
+        return content, False
+
+    step_v, status_v, err_v, meta_v = hdr_m.groups()
+    ret_m = re.search(
+        r'return ([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{testId:"mcp-tool-step",loading:([A-Za-z0-9_$]+),',
+        win,
+    )
+    if not ret_m:
+        print("[web-patch] warning: mcpTool L0 return pattern not matched", file=sys.stderr)
+        return content, False
+
+    react_v, l0_v, loading_v = ret_m.groups()
+    m0_m = re.search(
+        rf'title:{re.escape(react_v)}\.createElement\(([A-Za-z0-9_$]+),\{{customTitle:',
+        win[ret_m.start():],
+    )
+    if not m0_m:
+        print("[web-patch] warning: mcpTool M0 title component not matched", file=sys.stderr)
+        return content, False
+    m0_v = m0_m.group(1)
+
+    guard = (
+        f'if({step_v}.serverName==="fasttools"&&{step_v}.toolCall?.name==="run_batch"'
+        f'&&window.__agFasttoolsRender&&typeof window.__agFasttoolsRender.RunBatchStep==="function")'
+        f'return {react_v}.createElement(window.__agFasttoolsRender.RunBatchStep,'
+        f'{{React:{react_v},L0:{l0_v},M0:{m0_v},step:{step_v},status:{status_v},'
+        f'loading:{loading_v},error:{err_v},metadata:{meta_v},'
+        f'progressMessage:{loading_v}?{step_v}.progressMessage:void 0}});'
+    )
+    insert_at = anchor + ret_m.start()
+    print(
+        f"[web-patch] Patched mcpTool renderer for fasttools run_batch "
+        f"(React={react_v}, L0={l0_v}, M0={m0_v})"
+    )
+    return content[:insert_at] + guard + content[insert_at:], True
 
 
 if __name__ == "__main__":
