@@ -46,6 +46,14 @@ public final class CoreInstaller {
         } else {
             Log.i(TAG, "runtime up to date (manifest hash matched); skipping extract");
         }
+        // Enable direct execve of liblanguage_server.so on hardware-LSE ARM64 devices so
+        // /proc/self/exe points to the core binary and plugin-cli shims work natively.
+        if (com.agy.core.CoreEnvironment.hasArmHardwareCrypto()) {
+            ElfSelfExecPatcher.patchIfNeeded(
+                    new File(rm.getBinDir(), RuntimePaths.CORE_NAME),
+                    new File(rm.getBinDir(), "ld-linux-aarch64.so.1"),
+                    rm.getLibDir());
+        }
         String webToken = getApkVersionToken(ctx);
         if (!isWebExtracted(rm, webToken)) {
             try {

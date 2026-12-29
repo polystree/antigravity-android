@@ -116,15 +116,22 @@ public final class RuntimeManager {
             throw new IllegalStateException("core binary missing: " + core);
         }
 
+        File ld = new File(bin, "ld-linux-aarch64.so.1");
+        boolean directExec = CoreEnvironment.hasArmHardwareCrypto()
+                && ElfSelfExecPatcher.isPatchedFor(core, ld, lib);
         java.util.List<String> cmd = new java.util.ArrayList<>();
-        cmd.add(loader.getAbsolutePath());
-        cmd.add("--library-path");
-        cmd.add(lib.getAbsolutePath());
-        if (lseCompat.isFile()) {
-            cmd.add("--preload");
-            cmd.add(lseCompat.getAbsolutePath());
+        if (directExec) {
+            cmd.add(core.getAbsolutePath());
+        } else {
+            cmd.add(loader.getAbsolutePath());
+            cmd.add("--library-path");
+            cmd.add(lib.getAbsolutePath());
+            if (lseCompat.isFile()) {
+                cmd.add("--preload");
+                cmd.add(lseCompat.getAbsolutePath());
+            }
+            cmd.add(core.getAbsolutePath());
         }
-        cmd.add(core.getAbsolutePath());
         cmd.add("--standalone");
         cmd.add("--override_ide_name");
         cmd.add("antigravity");

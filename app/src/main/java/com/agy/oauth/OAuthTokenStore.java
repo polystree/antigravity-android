@@ -19,8 +19,16 @@ public final class OAuthTokenStore {
         if (context == null) {
             return null;
         }
-        return new File(new File(context.getFilesDir(), OAuthConstants.TOKEN_DIR),
-                OAuthConstants.TOKEN_NAME);
+        File dir = new File(context.getFilesDir(), OAuthConstants.TOKEN_DIR);
+        File unified = new File(dir, OAuthConstants.TOKEN_NAME_UNIFIED);
+        if (unified.isFile()) {
+            return unified;
+        }
+        File legacy = new File(dir, OAuthConstants.TOKEN_NAME);
+        if (legacy.isFile()) {
+            return legacy;
+        }
+        return unified;
     }
 
     /**

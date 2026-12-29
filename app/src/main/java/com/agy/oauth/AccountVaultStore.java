@@ -112,6 +112,11 @@ public final class AccountVaultStore {
                 clonedToken.put("writer_id", generateWriterId());
 
                 File activeFile = OAuthTokenStore.tokenFile(context);
+                if (activeFile != null && OAuthConstants.TOKEN_NAME_UNIFIED.equals(activeFile.getName())) {
+                    clonedToken.put("unified", true);
+                } else {
+                    clonedToken.remove("unified");
+                }
                 if (activeFile == null || !writeSecureText(activeFile, clonedToken.toString(2) + "\n")) {
                     result.put("ok", false);
                     result.put("error", "Failed to write credentials to disk.");
