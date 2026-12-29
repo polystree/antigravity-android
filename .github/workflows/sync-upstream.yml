@@ -1,0 +1,188 @@
+name: Sync Upstream (salmanbappi/antigravity-android)
+
+on:
+  schedule:
+    - cron: '15 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: 'Run build & release even if already up to date with upstream'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge Upstream & Re-apply Fork Patches
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.merge.outputs.updated }}
+      tag_name: ${{ steps.bump.outputs.tag_name }}
+      sha: ${{ steps.push.outputs.sha }}
+
+    steps:
+      - name: Checkout Fork Main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Setup Python 3 & Node.js
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch & Merge Upstream
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/salmanbappi/antigravity-android.git 2>/dev/null || \
+            git remote set-url upstream https://github.com/salmanbappi/antigravity-android.git
+          git fetch --no-tags upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream/main ($(git rev-parse --short upstream/main))."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Save our fork version before merging upstream.
+          OLD_VER="$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
+          OLD_CODE="$(grep '^APP_VERSION_CODE=' config/app.env | cut -d= -f2)"
+          echo "old_ver=$OLD_VER" >> "$GITHUB_OUTPUT"
+          echo "old_code=$OLD_CODE" >> "$GITHUB_OUTPUT"
+
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          MERGE_RC=$?
+          set -e
+
+          # Always accept upstream main.js/generated bundles when conflicting, then rebuild & re-patch.
+          CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+          if [ -n "$CONFLICTS" ]; then
+            echo "Conflicted files:"
+            echo "$CONFLICTS"
+            UNRESOLVED=""
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                web/generated/main.js|web/generated/patches/*)
+                  if git ls-files --stage "$f" | awk '$3==3{found=1} END{exit !found}'; then
+                    git checkout --theirs -- "$f"
+                    git add "$f"
+                  else
+                    git rm -f -- "$f"
+                  fi
+                  ;;
+                config/app.env)
+                  # Take upstream base versions; next step bumps rev strictly above both.
+                  git checkout --theirs -- "$f"
+                  git add "$f"
+                  ;;
+                *)
+                  UNRESOLVED="${UNRESOLVED}"$'\n'"- \`${f}\`"
+                  ;;
+              esac
+            done <<< "$CONFLICTS"
+
+            if [ -n "$UNRESOLVED" ]; then
+              git merge --abort || true
+              UP_SHA="$(git rev-parse --short upstream/main)"
+              BODY="Automated sync from \`salmanbappi/antigravity-android@main\` (\`${UP_SHA}\`) hit merge conflicts:${UNRESOLVED}"$'\n\n'"Resolve locally, merge \`upstream/main\`, re-run \`bash web/build.sh\`, and push to \`main\`."
+              EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label upstream-conflict --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+              if [ -n "$EXISTING" ]; then
+                gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY" || true
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "Upstream sync conflict (${UP_SHA})" --body "$BODY" --label upstream-conflict || \
+                  gh issue create --repo "$GITHUB_REPOSITORY" --title "Upstream sync conflict (${UP_SHA})" --body "$BODY" || true
+              fi
+              echo "Unresolved conflicts found; aborted merge and filed issue." >&2
+              exit 1
+            fi
+          fi
+
+          # Rebuild web bundles & re-apply dynamic patches onto upstream main.js (build.sh copies & runs patch_main.py).
+          bash web/build.sh
+          git add web/generated/
+
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Bump Fork Version Revision Above Upstream
+        id: bump
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          python3 - "${{ steps.merge.outputs.old_ver }}" "${{ steps.merge.outputs.old_code }}" <<'PY'
+          import pathlib, re, sys
+          old_ver, old_code = sys.argv[1], int(sys.argv[2])
+          p = pathlib.Path("config/app.env")
+          txt = p.read_text(encoding="utf-8")
+          up_ver = re.search(r"^APP_VERSION_NAME=(.+)$", txt, re.M).group(1).strip()
+          up_code = int(re.search(r"^APP_VERSION_CODE=(\d+)$", txt, re.M).group(1))
+          core_ver = re.search(r"^CORE_VERSION=(.+)$", txt, re.M).group(1).strip()
+
+          def parts(v):
+              return [int(x) for x in v.split(".") if x.isdigit()]
+
+          up_p = parts(up_ver)
+          while len(up_p) < 4:
+              up_p.append(0)
+          old_p = parts(old_ver)
+          while len(old_p) < 4:
+              old_p.append(0)
+
+          if up_p[:3] == old_p[:3]:
+              new_rev = max(up_p[3], old_p[3]) + 1
+          else:
+              new_rev = max(up_p[3], 1) if up_p[3] > 0 else 1
+          new_ver = f"{core_ver}.{new_rev}"
+          new_code = max(up_code, old_code) + 1
+
+          txt = re.sub(r"^APP_VERSION_NAME=.*$", f"APP_VERSION_NAME={new_ver}", txt, flags=re.M)
+          txt = re.sub(r"^APP_VERSION_CODE=.*$", f"APP_VERSION_CODE={new_code}", txt, flags=re.M)
+          p.write_text(txt, encoding="utf-8")
+          print(f"Bumped fork version: {up_ver}/{up_code} -> {new_ver}/{new_code}")
+          PY
+          TAG_NAME="v$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Builder Validation Tests
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          bash modules/builder/tests/run_all.sh
+
+      - name: Commit & Push Synced Branch
+        id: push
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          UP_SHA="$(git rev-parse --short upstream/main)"
+          TAG_NAME="${{ steps.bump.outputs.tag_name }}"
+          git add -A
+          git commit -m "chore(sync): merge upstream ${UP_SHA} (${TAG_NAME}) [skip ci]"
+          git push origin HEAD:main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.updated == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_release)
+    uses: ./.github/workflows/build-and-release.yml
+    permissions:
+      contents: write
+    with:
+      tag_name: ${{ needs.sync.outputs.tag_name }}
+      ref: ${{ needs.sync.outputs.sha }}

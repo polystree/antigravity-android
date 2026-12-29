@@ -28,6 +28,7 @@ import com.agy.bridge.AndroidBridge;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
 import com.agy.oauth.OAuthManager;
+import com.agy.oauth.OAuthTokenStore;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.RootBridge;
 import com.agy.shell.ShizukuBridge;
@@ -58,7 +59,7 @@ public class MainActivity extends Activity
     private static final int REQUEST_APP_PERMISSIONS = 1004;
     private static final String PERMISSION_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
     private static final long SPLASH_TIMEOUT_MS = 60000;
-    private static final long POLL_STARTUP_INTERVAL_MS = 50;
+    private static final long POLL_STARTUP_INTERVAL_MS = 250;
     private static final long NETWORK_NOTIFY_DEBOUNCE_MS = 800;
     private static final long HOST_RESUME_FALLBACK_DELAY_MS = 180;
 
@@ -94,6 +95,7 @@ public class MainActivity extends Activity
     private boolean pendingResumeWasStopped = false;
     private String pendingNotificationConversationId = null;
     private boolean notificationPermissionPrompted = false;
+    private long lastSyncedTokenMtime = -1L;
     private String lastAppliedTheme = null;
     private String lastSystemTheme = null;
     private boolean destroying = false;
@@ -305,6 +307,18 @@ public class MainActivity extends Activity
         } catch (Exception ignored) {
         }
         handler.postDelayed(this::startCoreService, 400);
+    }
+
+    /** Restarts CoreServerService without forcing runtime reinstallation (fallback for account switch). */
+    public void restartCoreForAccountSwitch() {
+        splash.clearFatal();
+        appLoaded = false;
+        mainFrameLoadError = false;
+        loadedGeneration = -1;
+        splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+        splash.showLoading();
+        CoreServiceLauncher.stop(this);
+        handler.postDelayed(this::startCoreService, 350);
     }
 
     /** Restart CoreServerService in place without clearing runtime extraction marker. */
@@ -645,6 +659,22 @@ public class MainActivity extends Activity
         flushPendingNotificationConversation();
         maybeRequestPostNotifications();
         refreshTheme();
+        java.io.File tokenFile = OAuthTokenStore.tokenFile(this);
+        if (tokenFile != null && tokenFile.isFile()) {
+            final long tokenMtime = tokenFile.lastModified();
+            if (tokenMtime > 0 && tokenMtime != lastSyncedTokenMtime) {
+                lastSyncedTokenMtime = tokenMtime;
+                final android.content.Context appCtx = getApplicationContext();
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        com.agy.oauth.AccountVaultStore.syncCurrentAccount(appCtx, null);
+                    }
+                }, "AgyVaultSync");
+                t.setDaemon(true);
+                t.start();
+            }
+        }
         handler.removeCallbacks(pollServer);
         handler.post(pollServer);
     }

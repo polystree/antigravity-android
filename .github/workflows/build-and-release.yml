@@ -8,6 +8,16 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+  workflow_call:
+    inputs:
+      tag_name:
+        description: 'Release Tag (e.g. v2.43.1.1)'
+        required: false
+        type: string
+      ref:
+        description: 'Optional git ref/SHA to checkout (used by sync-upstream after pushing)'
+        required: false
+        type: string
   workflow_dispatch:
     inputs:
       tag_name:
@@ -38,6 +48,7 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           lfs: true
 
@@ -61,8 +72,15 @@ jobs:
       - name: Prepare Vendor Inputs & Signing Keystore
         env:
           VENDOR_URL: ${{ inputs.vendor_url || secrets.VENDOR_DOWNLOAD_URL }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           mkdir -p tools
+          
+          # 0. Optional custom signing keystore override from repository secrets
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "[CI] Restoring signing keystore from KEYSTORE_BASE64 secret..."
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > tools/debug.keystore
+          fi
           
           # 1. Generate debug keystore if absent
           if [ ! -f "tools/debug.keystore" ]; then
@@ -123,12 +141,12 @@ jobs:
 
       - name: Prepare Release Metadata & Changelog
         id: release_meta
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
         run: |
           APP_VER="$(grep '^APP_VERSION_NAME=' config/app.env | cut -d= -f2)"
           APP_CODE="$(grep '^APP_VERSION_CODE=' config/app.env | cut -d= -f2)"
           CORE_VER="$(grep '^CORE_VERSION=' config/app.env | cut -d= -f2)"
-          TAG_NAME="${{ github.event.inputs.tag_name }}"
+          TAG_NAME="${{ inputs.tag_name }}"
           if [ -z "$TAG_NAME" ]; then
             if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
               TAG_NAME="${{ github.ref_name }}"
@@ -183,13 +201,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
           name: ${{ format('Antigravity for Android {0} (Core {1})', steps.release_meta.outputs.tag_name, steps.release_meta.outputs.core_ver) }}
-          draft: ${{ github.event.inputs.draft || false }}
-          prerelease: ${{ github.event.inputs.prerelease || false }}
+          draft: ${{ inputs.draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
           make_latest: true
           files: |
             dist/antigravity.apk

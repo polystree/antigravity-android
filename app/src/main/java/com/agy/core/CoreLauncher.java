@@ -19,6 +19,20 @@ public final class CoreLauncher {
     private CoreLauncher() {
     }
 
+    private static boolean isAllDigits(String s) {
+        int len = s.length();
+        if (len == 0) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Terminate any leftover orphan core processes from previous sessions to prevent EADDRINUSE on fixed ports. */
     public static void killOrphanCoreProcesses() {
         int myPid = android.os.Process.myPid();
@@ -28,9 +42,10 @@ public final class CoreLauncher {
             return;
         }
         boolean killedAny = false;
+        byte[] buf = new byte[512];
         for (File entry : entries) {
             String name = entry.getName();
-            if (!name.matches("\\d+")) {
+            if (!isAllDigits(name)) {
                 continue;
             }
             try {
@@ -42,13 +57,12 @@ public final class CoreLauncher {
                 if (!cmdlineFile.canRead()) {
                     continue;
                 }
-                byte[] buf = new byte[512];
                 int n;
                 try (FileInputStream fis = new FileInputStream(cmdlineFile)) {
                     n = fis.read(buf);
                 }
                 if (n > 0) {
-                    String cmdline = new String(buf, 0, n);
+                    String cmdline = new String(buf, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1);
                     if (cmdline.contains("language_server") || cmdline.contains("liblanguage_server")) {
                         Log.w(TAG, "Terminating orphan core process (PID " + pid + ")");
                         android.os.Process.sendSignal(pid, android.os.Process.SIGNAL_KILL);

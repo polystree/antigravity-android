@@ -284,6 +284,8 @@ if (!global.__AG_AGENT_NOTIFY_INSTALLED__) {
     var REPLY_SETTLE_MS = 2500;
     var MUTATION_THROTTLE_MS = 250;
     var BG_POLL_MS = 1500;
+    var BG_POLL_FALLBACK_MS = 15000;
+    var bgPollIntervalMs = 0;
     var MAX_SNIPPET_LEN = 180;
     var EXCLUDED_TEXT_SELECTOR = [
       '.sr-only',
@@ -701,6 +703,19 @@ if (!global.__AG_AGENT_NOTIFY_INSTALLED__) {
         clearInterval(bgPollTimer);
       }
       bgPollTimer = null;
+      bgPollIntervalMs = 0;
+    }
+
+    function syncBgPollTimer(viewEl) {
+      if (!bgWatcherActive || typeof setInterval !== 'function') return;
+      var observerReady = (typeof MutationObserver === 'function' && viewEl && observedTarget === viewEl);
+      var wantMs = observerReady ? BG_POLL_FALLBACK_MS : BG_POLL_MS;
+      if (bgPollTimer !== null && bgPollIntervalMs === wantMs) return;
+      if (bgPollTimer !== null && typeof clearInterval === 'function') {
+        clearInterval(bgPollTimer);
+      }
+      bgPollIntervalMs = wantMs;
+      bgPollTimer = setInterval(checkForBackgroundReply, wantMs);
     }
 
     function onReplySettled() {
@@ -770,6 +785,7 @@ if (!global.__AG_AGENT_NOTIFY_INSTALLED__) {
       var viewEl = getConversationView();
       if (!viewEl) {
         detachObserver();
+        syncBgPollTimer(null);
         clearExtractCache();
         clearPendingReply();
         hasDomMutation = false;
@@ -778,6 +794,7 @@ if (!global.__AG_AGENT_NOTIFY_INSTALLED__) {
       }
       if (viewEl !== observedTarget) {
         attachObserver(viewEl);
+        syncBgPollTimer(viewEl);
         hasDomMutation = true;
       }
       var convId = getActiveConversationId(viewEl);
@@ -854,9 +871,7 @@ if (!global.__AG_AGENT_NOTIFY_INSTALLED__) {
       baselineText = initSnap.text;
       clearPendingReply();
       attachObserver(viewEl);
-      if (bgPollTimer === null && typeof setInterval === 'function') {
-        bgPollTimer = setInterval(checkForBackgroundReply, BG_POLL_MS);
-      }
+      syncBgPollTimer(viewEl);
     }
 
     function syncForegroundWatcher() {

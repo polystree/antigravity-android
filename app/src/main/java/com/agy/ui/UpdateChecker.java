@@ -26,7 +26,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Lightweight GitHub Release update checker targeting salmanbappi/antigravity-android.
+ * Lightweight GitHub Release update checker targeting polystree/antigravity-android.
  *
  * <p>Passively checks at most once every 24 hours after UI ready (respecting skipped
  * versions).
@@ -35,9 +35,9 @@ public final class UpdateChecker {
 
     private static final String TAG = "UpdateChecker";
     private static final String RELEASES_API_URL =
-            "https://api.github.com/repos/salmanbappi/antigravity-android/releases/latest";
+            "https://api.github.com/repos/polystree/antigravity-android/releases/latest";
     private static final String RELEASES_PAGE_URL =
-            "https://github.com/salmanbappi/antigravity-android/releases";
+            "https://github.com/polystree/antigravity-android/releases";
     private static final String PREFS_NAME = "agy_update_checker";
     private static final String KEY_LAST_CHECK_MS = "last_check_ms";
     private static final String KEY_SKIPPED_TAG = "skipped_tag";

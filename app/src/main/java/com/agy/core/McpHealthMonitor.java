@@ -361,6 +361,11 @@ public final class McpHealthMonitor {
         }
     }
 
+    /** Clears expired backoff and claim entries under OS memory pressure. */
+    public static void pruneStale() {
+        pruneBackoff(null, SystemClock.elapsedRealtime());
+    }
+
     private static void pruneBackoff(Set<String> seenServers, long now) {
         synchronized (STATE_LOCK) {
             Iterator<Map.Entry<String, BackoffState>> it = BACKOFF.entrySet().iterator();

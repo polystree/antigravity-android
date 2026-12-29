@@ -11,7 +11,7 @@
 var global = window;
 
 var RECOVERY_BACKOFF_MS = [15000, 30000, 60000, 120000];
-var PERIODIC_CHECK_MS = 45000;
+var PERIODIC_CHECK_MS = 120000;
 var MIN_CHECK_GAP_MS = 4000;
 var RESUME_DEBOUNCE_MS = 600;
 var NETWORK_DEBOUNCE_MS = 800;
@@ -392,7 +392,7 @@ function install() {
 
   if (typeof setInterval === 'function') {
     periodicTimer = setInterval(function () {
-      if (!isDocumentHidden()) {
+      if (!isDocumentHidden() && global.__AG_HOST_IN_FOREGROUND__ !== false) {
         checkAndRecover({});
       }
     }, PERIODIC_CHECK_MS);

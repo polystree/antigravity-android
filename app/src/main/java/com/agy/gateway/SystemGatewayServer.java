@@ -24,7 +24,9 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Lightweight embedded HTTP Server listening strictly on 127.0.0.1:45160.
@@ -42,7 +44,21 @@ public final class SystemGatewayServer {
     private int port;
     private final GatewayDispatcher dispatcher;
     private final LogRingBuffer logBuffer;
-    private final ExecutorService executor = Executors.newFixedThreadPool(6);
+    private final ExecutorService executor = createExecutor();
+
+    private static ExecutorService createExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                0, 4, 30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(32),
+                r -> {
+                    Thread t = new Thread(r, "AgyGatewayWorker");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private volatile String authToken;
 
     private volatile boolean running = false;
@@ -324,7 +340,7 @@ public final class SystemGatewayServer {
     }
 
     private static String readHeaderLine(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\r') {

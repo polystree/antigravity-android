@@ -1,5 +1,6 @@
 package com.agy.ui.webview;
 
+import android.os.Build;
 import android.util.Log;
 import android.webkit.WebView;
 
@@ -19,6 +20,9 @@ public final class WebViewLifecycle {
         try {
             webView.onResume();
             webView.resumeTimers();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            }
             // Force a compositor repaint when returning from background so devices
             // whose GPU driver drops the WebView surface do not stay stuck on a
             // blank dark background.
@@ -59,7 +63,14 @@ public final class WebViewLifecycle {
      * (StreamAgentStateUpdates), leaving the UI stuck on pre-background state.
      */
     public static void pause(WebView webView) {
-        // Intentionally left unpaused so background agent streams keep draining.
+        if (webView != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false);
+            } catch (Exception e) {
+                Log.w(TAG, "failed to lower renderer priority", e);
+            }
+        }
+        // Intentionally leave timers/WebContents unpaused so background agent streams keep draining.
     }
 
     public static void freeMemory(WebView webView) {

@@ -134,6 +134,14 @@ def patch_main(file_path):
             return False
         modified = True
 
+    if "__agAccountSwitcher" in content or "AgAccountsScreen" in content:
+        print("[web-patch] Account Switcher already present in main.js")
+    else:
+        content, ok = inject_account_switcher(content)
+        if not ok:
+            return False
+        modified = True
+
     content, changed_pr = hoist_pr_markdown_styles(content)
     if changed_pr:
         modified = True
@@ -320,6 +328,314 @@ def inject_desktop_mode(content):
     content = content.replace(orig_theme, injected_theme, 1)
 
     print("[web-patch] Successfully patched Desktop Mode toggle into main.js (mobile by default, English)")
+    return content, True
+
+
+def inject_account_switcher(content):
+    # 1. Discover Settings & auth symbols dynamically using bounded slices
+    gob_idx = content.find("Manage your plan, credentials, and general preferences.")
+    if gob_idx != -1:
+        gob_win_offset = max(0, gob_idx - 2500)
+        gob_win_end = min(len(content), gob_idx + 4500)
+    else:
+        # v2.43.1+ localizes Account strings via chrome.i18n.getMessage
+        gob_idx = content.find('"settings-account-refresh-button"')
+        if gob_idx == -1:
+            print("[web-patch] account switcher: GOb anchor not found", file=sys.stderr)
+            return content, False
+        gob_win_offset = max(0, gob_idx - 7000)
+        gob_win_end = min(len(content), gob_idx + 4500)
+    gob_win = content[gob_win_offset:gob_win_end]
+
+    gob_m = re.search(
+        r'var\s+([A-Za-z0-9_$]+)=\(\{isActive:[A-Za-z0-9_$]+\}=\{\}\)=>\{var\s+([A-Za-z0-9_$]+)=(([A-Za-z0-9_$]+)\(\)(?:\.core\.authService)?)(?=[,;])',
+        gob_win,
+    )
+    if not gob_m:
+        print("[web-patch] account switcher: GOb header pattern not matched", file=sys.stderr)
+        return content, False
+
+    auth_svc_var = gob_m.group(2)
+    auth_svc_expr = gob_m.group(3)
+    gob_hdr_tail = gob_win[gob_m.start():min(len(gob_win), gob_m.start() + 900)]
+
+    sel_m = re.search(
+        r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\),([A-Za-z0-9_$]+)=\2\(([A-Za-z0-9_$]+)\)',
+        gob_hdr_tail,
+    )
+    if not sel_m:
+        print("[web-patch] account switcher: GOb selector bindings not matched", file=sys.stderr)
+        return content, False
+    user_status_var, el_fn, sb_sel, auth_state_var, xk_sel = sel_m.groups()
+
+    rc_m = re.search(r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.get\("isRemoteControl"\)\?\?!1', gob_hdr_tail)
+    nj_call_m = re.search(
+        rf'\b{re.escape(rc_m.group(2))}=([A-Za-z0-9_$]+)\(\)' if rc_m else r'([A-Za-z0-9_$]+)=\1\(\)',
+        gob_hdr_tail,
+    ) if rc_m else None
+    if not rc_m or not nj_call_m:
+        print("[web-patch] account switcher: GOb remote-control settings binding not matched", file=sys.stderr)
+        return content, False
+    is_rc_var = rc_m.group(1)
+    nj_fn = nj_call_m.group(1)
+
+    gob_tail_preview = content[gob_idx:min(len(content), gob_idx + 5200)]
+    login_click_m = re.search(
+        rf'onClick:\(\)=>\{{([A-Za-z0-9_$]+)\(\);{re.escape(auth_svc_var)}\.showLoginFlow\(\)\}}',
+        gob_tail_preview,
+    )
+    close_hook_m = re.search(
+        rf'\b{re.escape(login_click_m.group(1))}=([A-Za-z0-9_$]+)\(\)(\.useCloseSettings\(\))?',
+        gob_hdr_tail,
+    ) if login_click_m else None
+    if not login_click_m or not close_hook_m:
+        print("[web-patch] account switcher: GOb closeSettings hook not matched", file=sys.stderr)
+        return content, False
+    close_settings_var = login_click_m.group(1)
+    close_settings_expr = f"{close_hook_m.group(1)}(){close_hook_m.group(2) or ''}"
+
+    # Locate LU, PU, NU, OU, BI, Dgb, Ew, eE, react_id
+    lu_m = re.search(
+        r'([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{title:"Account",description:"Manage your plan, credentials, and general preferences\."\},.*?'
+        r'\1\.createElement\(([A-Za-z0-9_$]+),\{title:"Account"\},.*?'
+        r'\1\.createElement\(([A-Za-z0-9_$]+),null,[A-Za-z0-9_$]+&&\1\.createElement\(([A-Za-z0-9_$]+),',
+        gob_win,
+        re.DOTALL,
+    )
+    if not lu_m:
+        lu_m = re.search(
+            r'([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{title:[A-Za-z0-9_$]+,(?:titleAction:.*?,)?description:[A-Za-z0-9_$]+\},.*?'
+            r'\1\.createElement\(([A-Za-z0-9_$]+),\{title:[A-Za-z0-9_$]+\},'
+            r'\1\.createElement\(([A-Za-z0-9_$]+),null,.*?'
+            r'id:"account-plan",[^}]+\},\1\.createElement\(([A-Za-z0-9_$]+),\{label:',
+            gob_win,
+            re.DOTALL,
+        )
+    if not lu_m:
+        print("[web-patch] account switcher: LU/PU/NU/OU pattern not matched", file=sys.stderr)
+        return content, False
+    react_id = lu_m.group(1)
+    lu_comp = lu_m.group(2)
+    pu_comp = lu_m.group(3)
+    nu_comp = lu_m.group(4)
+    ou_comp = lu_m.group(5)
+
+    bi_m = re.search(
+        rf'{re.escape(react_id)}\.createElement\(([A-Za-z0-9_$]+),\s*\{{variant:"secondary",\s*size:"sm",\s*"data-testid":"g1-referral-invite-button"',
+        gob_win,
+        re.DOTALL,
+    )
+    if not bi_m:
+        print("[web-patch] account switcher: BI button component not matched", file=sys.stderr)
+        return content, False
+    bi_comp = bi_m.group(1)
+
+    nav_idx = content.find('"settings-nav-item-Account"')
+    if nav_idx == -1:
+        print("[web-patch] account switcher: settings-nav-item-Account not found", file=sys.stderr)
+        return content, False
+    dgb_m = re.search(
+        rf'{re.escape(react_id)}\.createElement\(([A-Za-z0-9_$]+),\s*\{{src:',
+        content[nav_idx:min(len(content), nav_idx + 600)],
+        re.DOTALL,
+    )
+    if not dgb_m:
+        print("[web-patch] account switcher: Dgb avatar component not matched", file=sys.stderr)
+        return content, False
+    dgb_comp = dgb_m.group(1)
+
+    ew_idx = content.find('name:"arrow_back"')
+    if ew_idx == -1:
+        print("[web-patch] account switcher: arrow_back icon not found", file=sys.stderr)
+        return content, False
+    ew_m = re.search(
+        rf'{re.escape(react_id)}\.createElement\(([A-Za-z0-9_$]+),\s*\{{name:"arrow_back"',
+        content[max(0, ew_idx - 80):min(len(content), ew_idx + 40)],
+        re.DOTALL,
+    )
+    if not ew_m:
+        print("[web-patch] account switcher: Ew icon component not matched", file=sys.stderr)
+        return content, False
+    ew_comp = ew_m.group(1)
+
+    ee_idx = content.find('"confirm-delete-all-user-data"')
+    if ee_idx == -1:
+        print("[web-patch] account switcher: confirm-delete-all-user-data not found", file=sys.stderr)
+        return content, False
+    ee_m = re.search(
+        rf'{re.escape(react_id)}\.createElement\(([A-Za-z0-9_$]+),\s*\{{size:16\}}',
+        content[ee_idx:min(len(content), ee_idx + 400)],
+        re.DOTALL,
+    )
+    if not ee_m:
+        print("[web-patch] account switcher: eE spinner component not matched", file=sys.stderr)
+        return content, False
+    ee_comp = ee_m.group(1)
+
+    # Locate store hook/context and refreshUserStatus hook (OJc in v2.43.1+, K_b in older builds)
+    kb_idx = content.find('[UserStatusSync] Failed to fetch user status:')
+    if kb_idx == -1:
+        print("[web-patch] account switcher: UserStatusSync anchor not found", file=sys.stderr)
+        return content, False
+    kb_win = content[kb_idx:min(len(content), kb_idx + 7500)]
+    ojc_m = re.search(
+        rf'function\s+([A-Za-z0-9_$]+)\(\)\{{var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\(\),[A-Za-z0-9_$]+=\(0,{re.escape(react_id)}\.useContext\)\(([A-Za-z0-9_$]+)\)\?\.store,[^{{}}]*return\(0,{re.escape(react_id)}\.useCallback\)\(async\(\)=>',
+        kb_win,
+        re.DOTALL,
+    )
+    if ojc_m:
+        kb_fn = ojc_m.group(1)
+        store_expr = f"(0,{react_id}.useContext)({ojc_m.group(2)})?.store"
+    else:
+        kb_m = re.search(
+            rf'function\s+([A-Za-z0-9_$]+)\(\)\{{var\s+[A-Za-z0-9_$]+=([A-Za-z0-9_$]+)\(\),[A-Za-z0-9_$]+=\(0,{re.escape(react_id)}\.useContext\)',
+            kb_win,
+            re.DOTALL,
+        )
+        if kb_m:
+            kb_fn = kb_m.group(1)
+            store_expr = f"{kb_m.group(2)}()"
+        else:
+            kb_ctx_m = re.search(
+                rf'function\s+([A-Za-z0-9_$]+)\(\)\{{var\s+[A-Za-z0-9_$]+=\(0,{re.escape(react_id)}\.useContext\)\(([A-Za-z0-9_$]+)\)\?\.store,[A-Za-z0-9_$]+=\(0,{re.escape(react_id)}\.useContext\)',
+                kb_win,
+                re.DOTALL,
+            )
+            if not kb_ctx_m:
+                print("[web-patch] account switcher: K_b / cl hook pattern not matched", file=sys.stderr)
+                return content, False
+            kb_fn = kb_ctx_m.group(1)
+            store_expr = f"(0,{react_id}.useContext)({kb_ctx_m.group(2)})?.store"
+
+    # 2. Auto-capture hook inside I_b / YW when getUserStatus succeeds
+    ib_win = content[max(0, kb_idx - 2600):kb_idx]
+    ib_m = re.search(
+        r'(function\s+[A-Za-z0-9_$]+\(\{agentService:[A-Za-z0-9_$]+,store:([A-Za-z0-9_$]+),.*?'
+        r'\{userStatus:([A-Za-z0-9_$]+)\}=[^;]+;if\(!\(?[A-Za-z0-9_$]+\(\)(?:\|\|[^)]+)?\)?\)\{if\(\3\)\{)',
+        ib_win,
+        re.DOTALL,
+    )
+    if not ib_m:
+        print("[web-patch] account switcher: I_b userStatus sync hook not matched", file=sys.stderr)
+        return content, False
+    ib_prefix = ib_m.group(1)
+    ib_store = ib_m.group(2)
+    ib_status = ib_m.group(3)
+    ib_hook = f"try{{window.__agAccountSwitcher&&{ib_status}.email&&window.__agAccountSwitcher.syncProfile({ib_status},{xk_sel}({ib_store}.getState())?.context)}}catch(_){{}}"
+    content = content.replace(ib_prefix, ib_prefix + ib_hook, 1)
+
+    # 3. Inject hooks & Saved Accounts section into GOb/vKc (Account settings screen)
+    # Must patch specifically at GOb's header (gob_m) — NOT global replace, because
+    # earlier components like xOb also start with `var b=sd().core.authService`.
+    gob_abs_start = gob_win_offset + gob_m.start()
+    gob_header_str = gob_m.group(0)
+    gob_anchor_prefix = f"var {auth_svc_var}={auth_svc_expr}"
+    gob_hooks = (
+        f"var _agStore={store_expr},_agRefreshStatus={kb_fn}(),"
+        f"_agAuthState={el_fn}({xk_sel}),_agRc={nj_fn}().get(\"isRemoteControl\")??!1;"
+    )
+    if gob_anchor_prefix not in gob_header_str:
+        print("[web-patch] account switcher: GOb hook anchor missing in GOb header", file=sys.stderr)
+        return content, False
+    patched_gob_header = gob_header_str.replace(gob_anchor_prefix, gob_hooks + gob_anchor_prefix, 1)
+    # Recompute offset because ib_hook was inserted earlier in content (before gob_abs_start)
+    ib_delta = len(ib_hook) if content.find(ib_hook) != -1 and content.find(ib_hook) < gob_abs_start else 0
+    gob_abs_start += ib_delta
+    if content[gob_abs_start:gob_abs_start + len(gob_header_str)] != gob_header_str:
+        gob_abs_start = content.find(gob_header_str)
+        if gob_abs_start == -1:
+            print("[web-patch] account switcher: GOb header shifted unexpectedly", file=sys.stderr)
+            return content, False
+    content = content[:gob_abs_start] + patched_gob_header + content[gob_abs_start + len(gob_header_str):]
+
+    gob_tail_win = content[gob_idx + ib_delta:min(len(content), gob_idx + ib_delta + 5200)]
+    gob_tail_m = re.search(
+        rf'(showLoginFlow\(\)\}}\}},(?:"Sign In"|[A-Za-z0-9_$]+)\)\}}\)\)\)\)),([A-Za-z0-9_$]+&&[A-Za-z0-9_$]+&&{re.escape(react_id)}\.createElement\([A-Za-z0-9_$]+,\{{deleteAllUserData:[A-Za-z0-9_$]+\}}\))',
+        gob_tail_win,
+        re.DOTALL,
+    )
+    if not gob_tail_m:
+        print("[web-patch] account switcher: GOb Saved Accounts insertion anchor not matched", file=sys.stderr)
+        return content, False
+    section_call = (
+        f"(window.__agAccountSwitcher?window.__agAccountSwitcher.renderSection({{"
+        f"React:{react_id},LU:{lu_comp},PU:{pu_comp},NU:{nu_comp},OU:{ou_comp},"
+        f"BI:{bi_comp},Dgb:{dgb_comp},Ew:{ew_comp},eE:{ee_comp},"
+        f"userStatus:{user_status_var},authState:_agAuthState,authService:{auth_svc_var},"
+        f"refreshUserStatus:_agRefreshStatus,getStoreState:()=>_agStore?.getState(),"
+        f"closeSettings:{close_settings_var},isRemoteControl:_agRc}}):null)"
+    )
+    content = content.replace(
+        gob_tail_m.group(0),
+        f"{gob_tail_m.group(1)},{section_call},{gob_tail_m.group(2)}",
+        1,
+    )
+
+    # 4. Register "Accounts" screen in Settings navigation (wMb/cHc, xMb/gHc, oXb/jYc)
+    wmb_legacy = '[{screen:"General"},'
+    wmb_v243 = '[{screen:"General",section:"preferences"},'
+    if wmb_v243 in content:
+        wmb_idx = content.find(wmb_v243)
+        content = content.replace(wmb_v243, f'{wmb_v243}{{screen:"Accounts",section:"preferences"}},', 1)
+    elif wmb_legacy in content:
+        wmb_idx = content.find(wmb_legacy)
+        content = content.replace(wmb_legacy, '[{screen:"General"},{screen:"Accounts",label:"Accounts"},', 1)
+    else:
+        print("[web-patch] account switcher: wMb/cHc screen list not matched", file=sys.stderr)
+        return content, False
+
+    xmb_m = re.search(
+        r'(function\s+[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return\s+[A-Za-z0-9_$]+\.map\(([A-Za-z0-9_$]+)=>\4\.screen\)\.filter\(\4=>)(\(!([A-Za-z0-9_$]+)\.includes\(\4\)\|\|\3\.includes\(\4\)\)&&\2\(\4\)\)\})',
+        content[wmb_idx:min(len(content), wmb_idx + 1800)],
+        re.DOTALL,
+    )
+    if not xmb_m:
+        print("[web-patch] account switcher: xMb/gHc filter pattern not matched", file=sys.stderr)
+        return content, False
+    xmb_c = xmb_m.group(4)
+    content = content.replace(
+        xmb_m.group(0),
+        f"{xmb_m.group(1)}{xmb_c}===\"Accounts\"||{xmb_m.group(5)}",
+        1,
+    )
+
+    oxb_m = re.search(
+        rf'(function\s+[A-Za-z0-9_$]+\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+=!0\)\{{[^{{}}]*(?:\{{[^{{}}]*\}}[^{{}}]*)*switch\([A-Za-z0-9_$]+\)\{{)(case\s+"Account":return\s+{re.escape(react_id)}\.createElement\()',
+        content,
+    )
+    if not oxb_m:
+        oxb_idx = content.find(f'case "Account":return {react_id}.createElement(')
+        if oxb_idx == -1:
+            print("[web-patch] account switcher: oXb/jYc case Account not found", file=sys.stderr)
+            return content, False
+        oxb_m = re.search(
+            r'(function\s+[A-Za-z0-9_$]+\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+=!0\)\{.*?switch\([A-Za-z0-9_$]+\)\{)(case\s+"Account":)',
+            content[max(0, oxb_idx - 200):min(len(content), oxb_idx + 60)],
+            re.DOTALL,
+        )
+    if not oxb_m:
+        print("[web-patch] account switcher: oXb/jYc switch pattern not matched", file=sys.stderr)
+        return content, False
+
+    ag_screen_comp = (
+        f"function AgAccountsScreen(){{"
+        f"var _u={el_fn}({sb_sel}),_au={el_fn}({xk_sel}),_as={auth_svc_expr},"
+        f"_rf={kb_fn}(),_st={store_expr},_cs={close_settings_expr},"
+        f"_rc={nj_fn}().get(\"isRemoteControl\")??!1;"
+        f"return window.__agAccountSwitcher?window.__agAccountSwitcher.renderScreen({{"
+        f"React:{react_id},LU:{lu_comp},PU:{pu_comp},NU:{nu_comp},OU:{ou_comp},"
+        f"BI:{bi_comp},Dgb:{dgb_comp},Ew:{ew_comp},eE:{ee_comp},"
+        f"userStatus:_u,authState:_au,authService:_as,"
+        f"refreshUserStatus:_rf,getStoreState:()=>_st?.getState(),"
+        f"closeSettings:_cs,isRemoteControl:_rc}}):null}}"
+    )
+    content = content.replace(
+        oxb_m.group(0),
+        f"{ag_screen_comp}{oxb_m.group(1)}case \"Accounts\":return {react_id}.createElement(AgAccountsScreen,null);{oxb_m.group(2)}",
+        1,
+    )
+
+    print("[web-patch] Successfully patched Account Switcher into Settings -> Accounts and Account")
     return content, True
 
 

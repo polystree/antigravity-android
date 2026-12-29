@@ -260,8 +260,6 @@ public final class CoreProcessSupervisor {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(in))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                WakeLockHolder.getShared().renewLeaseThrottled(
-                        appContext, WakeLockHolder.ACTIVITY_LEASE_MS, 5000L);
                 String safeLine = SensitiveDataRedactor.redactLine(line);
                 if (stderr) {
                     Log.w(TAG, "[stderr] " + safeLine);
@@ -310,23 +308,10 @@ public final class CoreProcessSupervisor {
         CoreLauncher.killOrphanCoreProcesses();
     }
 
+    private static final long MAX_TAIL_READ_BYTES = 64L * 1024L;
+
     private static String getLastLinesFromLog(java.io.File filesDir, int maxLines) {
-        java.io.File logFile = new java.io.File(filesDir, "logs/core.log");
-        if (!logFile.isFile()) {
-            return "";
-        }
-        java.util.List<String> lines = new java.util.ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new java.io.FileReader(logFile))) {
-            String l;
-            while ((l = br.readLine()) != null) {
-                lines.add(SensitiveDataRedactor.redactLine(l));
-                if (lines.size() > maxLines) {
-                    lines.remove(0);
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return TextUtils.join("\n", lines);
+        return readLogTail(new java.io.File(filesDir, "logs/core.log"), maxLines);
     }
 
     private static String getSigillLogTail(java.io.File filesDir) {
@@ -337,26 +322,46 @@ public final class CoreProcessSupervisor {
         if (!sigillFile.isFile() || sigillFile.length() == 0) {
             return "";
         }
-        try {
-            return com.agy.util.IoUtil.readAll(new java.io.FileInputStream(sigillFile), "UTF-8").trim();
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(sigillFile)) {
+            return com.agy.util.IoUtil.readAll(fis, "UTF-8").trim();
         } catch (Exception ignored) {
             return "";
         }
     }
 
     private static String getStderrLogTail(java.io.File filesDir, int maxLines) {
-        java.io.File errFile = new java.io.File(filesDir, "logs/core_stderr.log");
-        if (!errFile.isFile() || errFile.length() == 0) {
+        return readLogTail(new java.io.File(filesDir, "logs/core_stderr.log"), maxLines);
+    }
+
+    private static String readLogTail(java.io.File logFile, int maxLines) {
+        if (maxLines <= 0 || !logFile.isFile() || logFile.length() == 0L) {
             return "";
         }
-        java.util.List<String> lines = new java.util.ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new java.io.FileReader(errFile))) {
+        byte[] buf;
+        boolean skippedPartial = false;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(logFile, "r")) {
+            long len = raf.length();
+            long start = Math.max(0L, len - MAX_TAIL_READ_BYTES);
+            skippedPartial = start > 0L;
+            int toRead = (int) (len - start);
+            buf = new byte[toRead];
+            raf.seek(start);
+            raf.readFully(buf);
+        } catch (Exception ignored) {
+            return "";
+        }
+        java.util.ArrayDeque<String> lines = new java.util.ArrayDeque<>(maxLines);
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                new java.io.ByteArrayInputStream(buf), java.nio.charset.StandardCharsets.UTF_8))) {
+            if (skippedPartial) {
+                br.readLine();
+            }
             String l;
             while ((l = br.readLine()) != null) {
-                lines.add(SensitiveDataRedactor.redactLine(l));
-                if (lines.size() > maxLines) {
-                    lines.remove(0);
+                if (lines.size() == maxLines) {
+                    lines.removeFirst();
                 }
+                lines.addLast(SensitiveDataRedactor.redactLine(l));
             }
         } catch (Exception ignored) {
         }

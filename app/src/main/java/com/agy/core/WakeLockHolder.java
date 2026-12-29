@@ -299,12 +299,18 @@ public final class WakeLockHolder {
             nextCheckDelayMs = remaining;
         }
 
+        boolean shouldHoldWifi = serviceActive
+                && (refTags.containsKey("js_agent_turn") || refTags.containsKey("gateway"));
         try {
             wakeLock.acquire(osTimeoutMs);
         } catch (Exception e) {
             Log.w(TAG, "wakelock acquire failed", e);
         }
-        acquireWifiLockLocked();
+        if (shouldHoldWifi) {
+            acquireWifiLockLocked();
+        } else {
+            releaseWifiLockLocked();
+        }
         mainHandler.postDelayed(evaluateRunnable, nextCheckDelayMs);
     }
 }

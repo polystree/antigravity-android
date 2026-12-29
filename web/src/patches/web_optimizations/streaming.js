@@ -175,7 +175,12 @@ function installStreaming(win, doc) {
   var bottomObserver = null;
   var observedLatest = null;
   var scanTimer = null;
+  var dirtyScanWhenHidden = false;
   var heightMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function isHiddenOrBackgrounded() {
+    return (doc && doc.hidden) || win.__AG_HOST_IN_FOREGROUND__ === false;
+  }
 
   function findLatestTurnWrapper(viewport) {
     if (!viewport || typeof viewport.querySelector !== 'function') return null;
@@ -236,6 +241,11 @@ function installStreaming(win, doc) {
 
   function markFinalizedTurns() {
     scanTimer = null;
+    if (isHiddenOrBackgrounded()) {
+      dirtyScanWhenHidden = true;
+      return;
+    }
+    dirtyScanWhenHidden = false;
     try {
       var viewport = doc.querySelector('[data-testid="autoscroll-viewport"]');
       if (!viewport) return;
@@ -328,6 +338,16 @@ function installStreaming(win, doc) {
     }, { passive: true, capture: true });
     win.addEventListener('agy:stream-idle', function () {
       scheduleTurnScan(180);
+    });
+    win.addEventListener('agy:host-resume', function () {
+      if (dirtyScanWhenHidden) {
+        scheduleTurnScan(120);
+      }
+    });
+    doc.addEventListener('visibilitychange', function () {
+      if (!doc.hidden && dirtyScanWhenHidden) {
+        scheduleTurnScan(120);
+      }
     });
   } catch (e) {}
 

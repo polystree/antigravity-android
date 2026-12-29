@@ -31,6 +31,7 @@ public final class WebViewHost {
     private final ThemeManager theme;
     private final OAuthManager oauth;
     private final AndroidBridge bridge;
+    private final LocalAssetServer assetServer;
     private final WebView webView;
     private Listener listener;
 
@@ -40,11 +41,12 @@ public final class WebViewHost {
         this.theme = theme;
         this.oauth = oauth;
         this.bridge = bridge;
+        this.assetServer = new LocalAssetServer(context);
         this.webView = WebViewFactory.create(context, bridge, theme);
         this.webView.setWebChromeClient(new AgyWebChromeClient(
                 new PopupWindowHandler(context, oauth), fileChooserCallback));
         this.webView.setWebViewClient(new AgyWebViewClient(
-                context, oauth, new LocalAssetServer(context), bridge, new Listener() {
+                context, oauth, this.assetServer, bridge, new Listener() {
             @Override
             public void onPageFinished(String url) {
                 if (WebViewHost.this.listener != null) {
@@ -88,8 +90,9 @@ public final class WebViewHost {
         return webView;
     }
 
-    /** Releases WebView renderer caches; safe to call repeatedly. */
+    /** Releases WebView renderer and local static-asset caches; safe to call repeatedly. */
     public void freeMemory() {
+        assetServer.clearCache();
         WebViewLifecycle.freeMemory(webView);
     }
 

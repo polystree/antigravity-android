@@ -160,6 +160,14 @@ public final class LocalAssetServer {
         return null;
     }
 
+    /** Releases all in-memory cached asset bytes under OS memory pressure. */
+    public void clearCache() {
+        synchronized (cacheLock) {
+            assetCache.clear();
+            cachedTotalBytes = 0;
+        }
+    }
+
     private CachedAsset getCached(String relPath, long len, long mtime) {
         synchronized (cacheLock) {
             CachedAsset entry = assetCache.get(relPath);

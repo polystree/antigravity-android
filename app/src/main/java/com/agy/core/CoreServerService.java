@@ -1,6 +1,7 @@
 package com.agy.core;
 
 import android.app.Service;
+import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.IBinder;
@@ -70,15 +71,14 @@ public final class CoreServerService extends Service {
     }
 
     private void startBackgroundDaemon() {
-        new Thread(() -> {
-            try {
-                // Give runtime environment a brief moment to stabilize
-                Thread.sleep(1500);
-                runDaemonCommand("start", 3000L);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to start agy-daemon: " + e.getMessage());
+        mainHandler.postDelayed(() -> {
+            if (destroyed) {
+                return;
             }
-        }, "AgyDaemonStarter").start();
+            Thread t = new Thread(() -> runDaemonCommand("start", 3000L), "AgyDaemonStarter");
+            t.setDaemon(true);
+            t.start();
+        }, 1500L);
     }
 
     private void stopBackgroundDaemon() {
@@ -255,6 +255,16 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.restarting = false;
         CoreRuntimeState.notifyChanged();
         super.onDestroy();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            McpHealthMonitor.pruneStale();
+        }
     }
 
     @Override

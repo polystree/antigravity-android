@@ -413,6 +413,42 @@ public final class AndroidBridge {
         return GitHubDeviceAuth.copyUserCode(appContext, userCode);
     }
 
+    /** Returns sanitized saved account summaries for the top-level UI document. */
+    @JavascriptInterface
+    public String getSavedAccounts(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "[]";
+        }
+        return com.agy.oauth.AccountVaultStore.listAccountsJson(appContext);
+    }
+
+    /** Syncs the currently active OAuth token and optional UI profile metadata into the vault. */
+    @JavascriptInterface
+    public String syncCurrentAccount(String token, String profileJson) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "[]";
+        }
+        return com.agy.oauth.AccountVaultStore.syncCurrentAccount(appContext, profileJson);
+    }
+
+    /** Atomically switches the active OAuth token on disk to the selected saved account. */
+    @JavascriptInterface
+    public String activateSavedAccount(String token, String accountId, String outgoingProfileJson) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"Unauthorized bridge call\"}";
+        }
+        return com.agy.oauth.AccountVaultStore.activateAccount(appContext, accountId, outgoingProfileJson);
+    }
+
+    /** Removes a saved account from the persistent vault. */
+    @JavascriptInterface
+    public String removeSavedAccount(String token, String accountId) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "[]";
+        }
+        return com.agy.oauth.AccountVaultStore.removeAccount(appContext, accountId);
+    }
+
     private void dispatchGitHubDeviceAuthCallback(final String reqId, final JSONObject result) {
         final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
         final WebView wv = act != null ? act.getWebView() : null;
@@ -456,6 +492,23 @@ public final class AndroidBridge {
             }
         });
         return ProjectFolderDeleter.buildJson(true, validation.canonicalPath, "");
+    }
+
+    /** Cleanly restarts the core service and reloads WebView if hot-swap verification requires it. */
+    @JavascriptInterface
+    public void restartCoreForAccountSwitch(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    act.restartCoreForAccountSwitch();
+                }
+            });
+        }
     }
 
     private boolean matchesNativeBridgeToken(String candidate) {
