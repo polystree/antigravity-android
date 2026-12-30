@@ -102,7 +102,7 @@ function installGpu(doc) {
         '   width: 100% !important; max-width: 100vw !important; }' +
         ' [data-testid="side-panel-sash"], .side-panel-sash {' +
         '   display: none !important; }' +
-        ' iframe[src*="swarm"], iframe[data-sidecar="swarm_board"] {' +
+        ' [data-side-panel-body] iframe, iframe[src*="swarm"], iframe[data-sidecar] {' +
         '   width: 100% !important; height: 100% !important; border: 0 !important; }' +
         '}';
       (doc.head || doc.documentElement).appendChild(gpu);
