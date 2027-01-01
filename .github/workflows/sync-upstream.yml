@@ -95,6 +95,15 @@ jobs:
                   git checkout --theirs -- "$f"
                   git add "$f"
                   ;;
+                .github/workflows/*)
+                  # GITHUB_TOKEN lacks `workflows` permission; preserve fork workflows.
+                  if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                    git checkout --ours -- "$f"
+                    git add "$f"
+                  else
+                    git rm -f -- "$f"
+                  fi
+                  ;;
                 *)
                   UNRESOLVED="${UNRESOLVED}"$'\n'"- \`${f}\`"
                   ;;
@@ -115,6 +124,22 @@ jobs:
               echo "Unresolved conflicts found; aborted merge and filed issue." >&2
               exit 1
             fi
+          fi
+
+          # Preserve fork .github/workflows/* (GITHUB_TOKEN cannot push workflow edits without `workflows` permission).
+          WF_CHANGES="$(git diff --name-only HEAD -- .github/workflows/ || true)"
+          if [ -n "$WF_CHANGES" ]; then
+            echo "Preserving fork workflows (skipping upstream workflow changes):"
+            echo "$WF_CHANGES"
+            while IFS= read -r wf; do
+              [ -z "$wf" ] && continue
+              if git cat-file -e "HEAD:$wf" 2>/dev/null; then
+                git checkout HEAD -- "$wf"
+                git add "$wf"
+              else
+                git rm -f -- "$wf"
+              fi
+            done <<< "$WF_CHANGES"
           fi
 
           # Rebuild web bundles & re-apply dynamic patches onto upstream main.js (build.sh copies & runs patch_main.py).
