@@ -175,6 +175,11 @@ jobs:
             sudo apt-get update && sudo apt-get install -y --fix-missing aapt && break || sleep 5
           done
 
+      - name: Fetch Firebase Dependencies for Builder Tests
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          python3 modules/builder/fetch_firebase_deps.py
+
       - name: Run Builder Validation Tests
         id: builder_tests
         if: steps.merge.outputs.updated == 'true'
