@@ -1071,7 +1071,7 @@ def expose_android_features(content):
 
     # 3. Seasonal touches (holidayFrost): allow Web.Mobile alongside Web.Desktop/Electron.
     content, n = re.subn(
-        r'(holidayFrost:\{feature:\{enabled:!1,ignoreDate:!1\},\s*applyAll:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost"\},feature:\{enabled:!0\}\},\{runtimeGating:\{host:\[\2\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost-ignore-date"\})',
+        r'(holidayFrost:\{feature:\{enabled:!1,ignoreDate:!1\},\s*applyAll:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost"\},\s*feature:\{enabled:!0\}\},\{runtimeGating:\{host:\[\2\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost-ignore-date"\})',
         r'\1,\2.Web.Mobile,\3,\2.Web.Mobile,\4',
         content,
         count=1,
@@ -1182,18 +1182,33 @@ def inject_mobile_settings_search(content):
         r'([A-Za-z0-9_$]+)=\[\.\.\.\2\.filter\([^\n;]+\];',
         win,
     )
+    m1_v243 = None if m1 else re.search(
+        r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),[A-Za-z0-9_$]+=\1\.settings\.isScreenVisible\("Provide Feedback"\);'
+        r'\1=\1\.get\("settings"\)\?\.navHeading;'
+        r'var \{sharedNavItems:([A-Za-z0-9_$]+),globalScreens:([A-Za-z0-9_$]+),workspaces:[A-Za-z0-9_$]+,showWorkspacesSection:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\(\),'
+        r'([A-Za-z0-9_$]+)=\3\.filter\([^\n,]+\),'
+        r'[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\(\4\),'
+        r'[A-Za-z0-9_$]+=\[\.\.\.\5,\.\.\.\4,',
+        win,
+    )
     m2 = re.search(
         r'return ([A-Za-z0-9_$]+)\.createElement\("div",\{ref:([A-Za-z0-9_$]+)\.setHost,className:"relative h-full w-full overflow-hidden"\},'
         r'\1\.createElement\(([A-Za-z0-9_$]+),\{offset:-[A-Za-z0-9_$]+,active:[A-Za-z0-9_$]+,depth:0,footer:(.*?)\},'
-        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$]+)\}\))',
+        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$]+)\}\)|'
+        r'\([A-Za-z0-9_$]+!==void 0\|\|[A-Za-z0-9_$]+\.length>0\)&&\1\.createElement\([A-Za-z0-9_$]+,\{text:[A-Za-z0-9_$]+\?\?[A-Za-z0-9_$]+,breakWords:[A-Za-z0-9_$]+!==void 0\}\))',
         win,
         re.DOTALL,
     )
-    if not m1 or not m2:
+    if (not m1 and not m1_v243) or not m2:
         print("[web-patch] warning: mobile Settings component pattern not matched", file=sys.stderr)
         return content, False
 
-    xk_fn, shared_var, screens_var = m1.groups()
+    if m1:
+        xk_fn, shared_var, screens_var = m1.groups()
+        screens_expr = f'[...({shared_var}.includes("Account")?["Account"]:[]),...{screens_var}]'
+    else:
+        _, xk_fn, shared_var, global_var, non_acct_var = m1_v243.groups()
+        screens_expr = f'[...({shared_var}.includes("Account")?["Account"]:[]),...{non_acct_var},...{global_var}]'
     react_id, _, fgb_comp, footer_expr, settings_hdr = m2.groups()
 
     fgb_call_start = m2.start() + m2.group(0).find(f'{react_id}.createElement({fgb_comp},')
@@ -1215,7 +1230,7 @@ def inject_mobile_settings_search(content):
     search_ui = (
         f'{settings_hdr},'
         f'_agSs&&{react_id}.createElement({pec_fn},'
-        f'{{screens:[...({shared_var}.includes("Account")?["Account"]:[]),...{screens_var}],'
+        f'{{screens:{screens_expr},'
         f'query:_agSq,onQueryChange:_agSetSq,mobile:!0}}),'
         f'!_agSb&&{react_id}.createElement({react_id}.Fragment,null,{rest_children})'
     )
